@@ -1,0 +1,30 @@
+# Rust derleme çıktıları (Çok büyük boyut kaplar, GitHub'a yüklenmemeli)
+/target
+**/*.rs.bk
+
+# IDE ve Editör ayarları
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# İşletim sistemi dosyaları
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python sanal ortamı (eğer proje içindeyse)
+.venv/
+__pycache__/
+
+
+# Rust için ekstra
+Cargo.lock.bak
+
+# .env dosyaları (ileride eklersen)
+.env
+.env.local
+
+# Derleme artıkları
+*.pdb
+*.ilk
