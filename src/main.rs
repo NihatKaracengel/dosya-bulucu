@@ -1,19 +1,54 @@
-//! Dosya Bulucu: Everything benzeri masaüstü arayüz.
+//! Dosya Bulucu: Everything benzeri, tek başına çalışan masaüstü uygulaması.
 
 use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, RwLock};
 
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 
-use dosya_bulucu::proto::{Entry, FileKind, QueryRequest, Request, Response, PIPE_NAME};
+use dosya_bulucu::index::Index;
+use dosya_bulucu::proto::{Entry, FileKind, QueryRequest};
+
+// ─────────────────────────────────────────────────────────────────────────
+// Yönetici İzni Kontrolü (UAC)
+// ─────────────────────────────────────────────────────────────────────────
+
+#[cfg(windows)]
+fn ensure_elevated() {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    unsafe {
+        if IsUserAnAdmin() == 0 {
+            let exe = std::env::current_exe().unwrap();
+            let exe_w: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+            let verb_w: Vec<u16> = OsStr::new("runas").encode_wide().chain(Some(0)).collect();
+            
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb_w.as_ptr(),
+                exe_w.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+            std::process::exit(0);
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Uygulama Durumu
+// ─────────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SortColumn { Name, Path, Size, Date }
 
 enum Msg {
     Results { query: String, total: u64, items: Vec<Entry>, more: bool },
-    Status { entries: u64, trigrams: u64 },
     Error(String),
 }
 
@@ -22,7 +57,7 @@ struct GozApp {
     results: Vec<Entry>,
     total: u64,
     more: bool,
-    status: Option<(u64, u64)>,
+    status: Option<(u64, u64)>, // (entries, trigrams)
     error: Option<String>,
     last_query: String,
     tx: Sender<Msg>,
@@ -37,12 +72,14 @@ struct GozApp {
     file_kind: FileKind,
     sort_col: SortColumn,
     sort_asc: bool,
+    index_data: Arc<RwLock<Option<Index>>>,
+    status_loaded: bool,
 }
 
 impl GozApp {
-    fn new() -> Self {
+    fn new(index_data: Arc<RwLock<Option<Index>>>) -> Self {
         let (tx, rx) = channel();
-        let app = Self {
+        Self {
             query: String::new(),
             results: Vec::new(),
             total: 0,
@@ -62,20 +99,9 @@ impl GozApp {
             file_kind: FileKind::All,
             sort_col: SortColumn::Name,
             sort_asc: true,
-        };
-        app.refresh_status();
-        app
-    }
-
-    fn refresh_status(&self) {
-        let tx = self.tx.clone();
-        std::thread::spawn(move || match request(&Request::Status) {
-            Ok(Response::Status { entries, trigrams, .. }) => {
-                let _ = tx.send(Msg::Status { entries, trigrams });
-            }
-            Ok(_) => {}
-            Err(e) => { let _ = tx.send(Msg::Error(e)); }
-        });
+            index_data,
+            status_loaded: false,
+        }
     }
 
     fn search(&mut self, q: String) {
@@ -84,24 +110,33 @@ impl GozApp {
         let exclude_system = !self.show_system;
         let popular_only = !self.show_all_exts;
         let kind = self.file_kind;
+        let idx_arc = self.index_data.clone();
+
         std::thread::spawn(move || {
-            let req = Request::Query(QueryRequest {
-                query: q.clone(),
-                limit: Some(limit),
-                offset: 0,
-                want_size: true,
-                want_mtime: true,
-                exclude_system,
-                popular_only,
-                kind,
-            });
-            match request(&req) {
-                Ok(Response::Results { total, items, more, .. }) => {
-                    let _ = tx.send(Msg::Results { query: q, total, items, more });
+            let guard = idx_arc.read().unwrap();
+            if let Some(idx) = guard.as_ref() {
+                let req = QueryRequest {
+                    query: q.clone(),
+                    limit: Some(limit),
+                    offset: 0,
+                    want_size: true,
+                    want_mtime: true,
+                    exclude_system,
+                    popular_only,
+                    kind,
+                };
+                let (mut ids, want_meta) = idx.query(&req);
+                let total = ids.len() as u64;
+                
+                // Arayüzde sıralama yapıldığı için burada sadece limitleme yapıyoruz
+                if let Some(l) = req.limit {
+                    ids.truncate(l as usize);
                 }
-                Ok(Response::Error { message }) => { let _ = tx.send(Msg::Error(message)); }
-                Ok(_) => { let _ = tx.send(Msg::Error("beklenmeyen yanıt".into())); }
-                Err(e) => { let _ = tx.send(Msg::Error(e)); }
+                
+                let items = idx.collect(&ids, want_meta || req.want_size || req.want_mtime);
+                let _ = tx.send(Msg::Results { query: q, total, items, more: total > limit });
+            } else {
+                let _ = tx.send(Msg::Error("İndeks henüz yükleniyor, lütfen bekleyin...".into()));
             }
         });
     }
@@ -111,7 +146,7 @@ impl GozApp {
             match m {
                 Msg::Results { query, total, items, more } => {
                     if query == self.last_query {
-                        self.results = items; // Kısaltma ve mutasyon YOK! Ham veri.
+                        self.results = items;
                         self.total = total;
                         self.more = more;
                         self.error = None;
@@ -120,7 +155,6 @@ impl GozApp {
                         self.apply_sort();
                     }
                 }
-                Msg::Status { entries, trigrams } => { self.status = Some((entries, trigrams)); }
                 Msg::Error(e) => { self.error = Some(e); }
             }
         }
@@ -150,6 +184,10 @@ impl GozApp {
         self.apply_sort();
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────
+// Yardımcı Fonksiyonlar
+// ─────────────────────────────────────────────────────────────────────────
 
 fn open_path(path: &str) -> Result<(), String> {
     #[cfg(windows)]
@@ -199,7 +237,7 @@ yapmanızı sağlayan açık kaynaklı bir masaüstü uygulamasıdır.
 ÖZELLİKLER:
 • Everything uyumlu arama sözdizimi
 • Gelişmiş önizleme paneli (Resim, Video, Ses, Klasör)
-• Çoklu seçim ve akıllı sıralama (Ad, Yol, Boyut, Tarih)
+• Çoklu seçim ve akıllı sıralama
 • Akıllı tür filtreleme (Sadece Ses, Resim, Belge vb.)
 
 Lisans: MIT
@@ -209,16 +247,35 @@ impl eframe::App for GozApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain();
 
+        // Arka planda indeks yüklenmesini bekle
+        if !self.status_loaded {
+            let mut counts = None;
+            if let Ok(guard) = self.index_data.read() {
+                if let Some(idx) = guard.as_ref() {
+                    counts = Some((idx.entries.len() as u64, idx.trigram_count() as u64));
+                }
+            } // Kilit burada serbest bırakılıyor
+            
+            if let Some((e, t)) = counts {
+                self.status = Some((e, t));
+                self.status_loaded = true;
+                self.last_query = "".into();
+                self.search(self.query.clone()); // Artık self'i güvenle değiştirebiliriz
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
+
         // Üst panel
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("Ayarlar", |ui| {
                     if ui.checkbox(&mut self.show_system, "Sistem dosyalarını göster").changed() {
-                        self.last_query = self.query.clone(); // ← BURAYI DEĞİŞTİR
+                        self.last_query = self.query.clone();
                         self.search(self.query.clone());
                     }
                     if ui.checkbox(&mut self.show_all_exts, "Tüm uzantıları göster").changed() {
-                        self.last_query = self.query.clone(); // ← BURAYI DEĞİŞTİR
+                        self.last_query = self.query.clone();
                         self.search(self.query.clone());
                     }
                 });
@@ -231,11 +288,8 @@ impl eframe::App for GozApp {
                 ui.separator();
                 match self.status {
                     Some((e, t)) => { ui.label(format!("{e} girdi · {t} trigram")); }
-                    None => { ui.label("bağlanıyor…"); }
+                    None => { ui.label(egui::RichText::new("İndeks taranıyor, lütfen bekleyin...").color(egui::Color32::YELLOW)); }
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("⟳ Yenile").clicked() { self.refresh_status(); }
-                });
             });
         });
 
@@ -318,7 +372,6 @@ impl eframe::App for GozApp {
         // Orta panel - Sonuçlar
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
-                // Sol: Arama çubuğu
                 let response = ui.add_sized(
                     [ui.available_width() - 120.0, 34.0],
                     egui::TextEdit::singleline(&mut self.query).hint_text("ara…").font(egui::TextStyle::Monospace),
@@ -328,7 +381,6 @@ impl eframe::App for GozApp {
                     self.search(self.query.clone());
                 }
 
-                // Sağ: Everything mantığındaki tür filtresi
                 let kind_text = match self.file_kind {
                     FileKind::All => "Her şey",
                     FileKind::Audio => "Ses",
@@ -337,7 +389,7 @@ impl eframe::App for GozApp {
                     FileKind::Executable => "Çalıştırılabilir",
                     FileKind::Folder => "Klasör",
                     FileKind::Image => "Resim",
-                    FileKind::Video => "Video",
+                    FileKind::Video => "Videolar",
                 };
                 egui::ComboBox::from_id_salt("kind_combo")
                     .selected_text(kind_text)
@@ -351,7 +403,7 @@ impl eframe::App for GozApp {
                         if ui.selectable_value(&mut self.file_kind, FileKind::Executable, "Çalıştırılabilir").changed() { changed = true; }
                         if ui.selectable_value(&mut self.file_kind, FileKind::Folder, "Klasör").changed() { changed = true; }
                         if ui.selectable_value(&mut self.file_kind, FileKind::Image, "Resim").changed() { changed = true; }
-                        if ui.selectable_value(&mut self.file_kind, FileKind::Video, "Video").changed() { changed = true; }
+                        if ui.selectable_value(&mut self.file_kind, FileKind::Video, "Videolar").changed() { changed = true; }
 
                         if changed {
                             self.last_query = self.query.clone();
@@ -372,13 +424,12 @@ impl eframe::App for GozApp {
             let size_lbl = format!("Boyut{}", if self.sort_col == SortColumn::Size { arrow_asc } else { "" });
             let date_lbl = format!("Değiştirme Tarihi{}", if self.sort_col == SortColumn::Date { arrow_asc } else { "" });
 
-            // 4 Sütunlu Everything Mantığı
             TableBuilder::new(ui)
                 .striped(true)
-                .column(Column::initial(250.0).at_least(150.0).resizable(true)) // Adı
-                .column(Column::remainder().at_least(200.0).resizable(true))    // Yol
-                .column(Column::initial(80.0).at_least(60.0).resizable(true))   // Boyut
-                .column(Column::initial(140.0).at_least(100.0).resizable(true)) // Tarih
+                .column(Column::initial(250.0).at_least(150.0).resizable(true))
+                .column(Column::remainder().at_least(200.0).resizable(true))
+                .column(Column::initial(80.0).at_least(60.0).resizable(true))
+                .column(Column::initial(140.0).at_least(100.0).resizable(true))
                 .header(22.0, |mut header| {
                     header.col(|ui| { if ui.button(name_lbl).clicked() { next_sort = Some(SortColumn::Name); } });
                     header.col(|ui| { if ui.button(path_lbl).clicked() { next_sort = Some(SortColumn::Path); } });
@@ -393,12 +444,10 @@ impl eframe::App for GozApp {
                         let checkmark = if selected { "☑ " } else { "  " };
                         let icon = if e.is_dir { "📁" } else { "📄" };
                         
-                        // Yolu ve dosya adını ayır
                         let path_obj = std::path::Path::new(&e.path);
                         let parent = path_obj.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
                         
                         row.col(|ui| {
-                            // Gelişmiş Metin Vurgulama (LayoutJob)
                             let mut job = egui::text::LayoutJob::default();
                             let mut default_fmt = egui::TextFormat {
                                 font_id: ui.style().text_styles[&egui::TextStyle::Body].clone(),
@@ -415,23 +464,18 @@ impl eframe::App for GozApp {
                             let lower_name = name.to_lowercase();
                             let lower_query = self.last_query.to_lowercase();
 
-                            // Eğer arama boş değilse ve özel bir komut (ext:, size:) değilse vurgula
                             if !lower_query.is_empty() && !lower_query.contains(':') && lower_name.contains(&lower_query) {
                                 let mut start = 0;
                                 while let Some(pos) = lower_name[start..].find(&lower_query) {
                                     let match_start = start + pos;
                                     let match_end = match_start + lower_query.len();
-
                                     if match_start > start {
                                         job.append(&name[start..match_start], 0.0, default_fmt.clone());
                                     }
-                                    
-                                    // Eşleşen kelimeyi renklendir ve eğik yap
                                     let mut fmt_bold = default_fmt.clone();
                                     fmt_bold.color = egui::Color32::LIGHT_BLUE; 
                                     fmt_bold.italics = true; 
                                     job.append(&name[match_start..match_end], 0.0, fmt_bold);
-                                    
                                     start = match_end;
                                 }
                                 if start < name.len() {
@@ -442,8 +486,8 @@ impl eframe::App for GozApp {
                             }
 
                             let resp = ui.add(egui::Label::new(job).sense(egui::Sense::click())).on_hover_text(&e.path);
-
                             let entry_path = e.path.clone();
+
                             resp.context_menu(|ui| {
                                 if ui.button("Aç").clicked() { let _ = open_path(&entry_path); ui.close_menu(); }
                                 if ui.button("Klasörde Aç").clicked() { let _ = show_in_explorer(&entry_path); ui.close_menu(); }
@@ -531,26 +575,37 @@ impl eframe::App for GozApp {
     }
 }
 
-fn request(req: &Request) -> Result<Response, String> {
-    #[cfg(not(windows))]
-    { let _ = req; Err("Yalnızca Windows".into()) }
-    #[cfg(windows)]
-    {
-        let mut pipe = dosya_bulucu::pipe::connect(PIPE_NAME).map_err(|e| format!("bağlanma: {e}"))?;
-        let bytes = serde_json::to_vec(req).map_err(|e| e.to_string())?;
-        dosya_bulucu::pipe::write_frame(&mut pipe, &bytes).map_err(|e| format!("yazma: {e}"))?;
-        let resp = dosya_bulucu::pipe::read_frame(&mut pipe).map_err(|e| format!("okuma: {e}"))?;
-        serde_json::from_slice(&resp).map_err(|e| format!("ayrıştırma: {e}"))
-    }
-}
+// ─────────────────────────────────────────────────────────────────────────
+// Giriş Noktası
+// ─────────────────────────────────────────────────────────────────────────
 
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    ensure_elevated(); // Kendini yönetici olarak başlatır
+
+    let index_data = Arc::new(RwLock::new(None));
+    let idx_clone = index_data.clone();
+
+    // Arka planda indeksi oluştur
+    std::thread::spawn(move || {
+        let volumes = dosya_bulucu::mft::fixed_drive_roots();
+        let mut raw = Vec::new();
+        for (i, v) in volumes.iter().enumerate() {
+            if let Ok(entries) = dosya_bulucu::mft::enumerate_volume(v) {
+                raw.extend(entries.into_iter().map(|e| (i as u8, e)));
+            }
+        }
+        let index = Index::build(volumes, raw);
+        *idx_clone.write().unwrap() = Some(index);
+    });
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 700.0]).with_min_inner_size([800.0, 500.0]).with_title("Dosya Bulucu"),
         ..Default::default()
     };
-    eframe::run_native("Dosya Bulucu", options, Box::new(|cc| {
+    
+    eframe::run_native("Dosya Bulucu", options, Box::new(move |cc| {
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        Ok(Box::new(GozApp::new()))
+        Ok(Box::new(GozApp::new(index_data)))
     }))
 }

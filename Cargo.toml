@@ -10,16 +10,8 @@ name = "dosya_bulucu"
 path = "src/lib.rs"
 
 [[bin]]
-name = "dosya-bulucu-servis"
-path = "src/bin/servis.rs"
-
-[[bin]]
-name = "dosya-bulucu-cli"
-path = "src/bin/cli.rs"
-
-[[bin]]
-name = "dosya-bulucu-app"
-path = "src/bin/app.rs"
+name = "dosya-bulucu"
+path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
