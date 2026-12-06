@@ -3,10 +3,11 @@ use std::sync::atomic::AtomicBool;
 use std::sync::RwLock;
 
 use crate::mft::RawEntry;
-use crate::proto::{Entry, QueryRequest};
+use crate::proto::{Entry, FileKind, QueryRequest};
 use crate::query::{parse, Term};
 use crate::trigram::TrigramIndex;
 
+// Popüler uzantılar listesi (Tür seçilmediğinde kullanılır)
 const POPULAR_EXTS: &[&str] = &[
     // Belgeler
     "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pdf", "txt", "rtf", "odt", "ods", "odp", "csv", "md",
@@ -167,10 +168,8 @@ impl Index {
 
     fn entry(&self, id: u32) -> Entry {
         let e = &self.entries[id as usize];
-        let name =
-            self.names[e.name_off as usize..(e.name_off + e.name_len) as usize].to_string();
-        let path =
-            self.paths[e.path_off as usize..(e.path_off + e.path_len) as usize].to_string();
+        let name = self.names[e.name_off as usize..(e.name_off + e.name_len) as usize].to_string();
+        let path = self.paths[e.path_off as usize..(e.path_off + e.path_len) as usize].to_string();
         let is_dir = e.attribs & 0x10 != 0;
         Entry {
             name,
@@ -194,37 +193,41 @@ impl Index {
 
         let exclude_system = req.exclude_system;
         let popular_only = req.popular_only;
-        let mut need_meta = false;
+        let kind = req.kind;
+        let need_meta = has_meta_terms(&term);
 
+        use rayon::prelude::*;
         let matched: Vec<u32> = candidate_ids
-            .into_iter()
+            .into_par_iter()
             .filter(|&id| {
                 let e = &self.entries[id as usize];
                 let is_dir = e.attribs & 0x10 != 0;
+                let path = &self.paths[e.path_off as usize..(e.path_off + e.path_len) as usize];
+                let name = &self.names[e.name_off as usize..(e.name_off + e.name_len) as usize];
 
                 if exclude_system {
                     if e.attribs & (0x2 | 0x4) != 0 {
                         return false;
                     }
-                    let path = &self.paths[e.path_off as usize..(e.path_off + e.path_len) as usize];
                     if is_system_path(path) {
                         return false;
                     }
                 }
 
-                if popular_only && !is_dir {
-                    let path = &self.paths[e.path_off as usize..(e.path_off + e.path_len) as usize];
+                // EĞER tür seçili değilse (All) popüler uzantı filtresi çalışsın.
+                // Tür seçiliyse (örn: Resim) popüler uzantı filtresini es geç.
+                if popular_only && !is_dir && kind == FileKind::All {
                     if !is_popular_ext(path) {
                         return false;
                     }
                 }
 
-                let entry = self.entry(id);
-                let m = term.matches(&entry);
-                if m && (!matches!(term, Term::True)) {
-                    need_meta |= has_meta_terms(&term);
+                // Dosya türü filtresi
+                if !matches_kind(path, is_dir, &kind) {
+                    return false;
                 }
-                m
+
+                term.matches_raw(path, name, is_dir, None, None)
             })
             .collect();
         (matched, need_meta)
@@ -294,8 +297,16 @@ fn is_system_path(path: &str) -> bool {
         || lower.contains("\\winsxs\\")
         || lower.contains("\\.git\\")
         || lower.contains("\\node_modules\\")
+        || lower.contains("\\.venv\\")
+        || lower.contains("\\target\\")
+        || lower.contains("\\__pycache__\\")
+        || lower.contains("\\.idea\\")
         || lower.ends_with("\\.git")
         || lower.ends_with("\\node_modules")
+        || lower.ends_with("\\.venv")
+        || lower.ends_with("\\target")
+        || lower.ends_with("\\__pycache__")
+        || lower.ends_with("\\.idea")
 }
 
 fn is_popular_ext(path: &str) -> bool {
@@ -310,4 +321,46 @@ fn is_popular_ext(path: &str) -> bool {
     }
     let ext = &lower[dot + 1..];
     POPULAR_EXTS.contains(&ext)
+}
+
+fn matches_kind(path: &str, is_dir: bool, kind: &FileKind) -> bool {
+    if *kind == FileKind::All {
+        return true;
+    }
+    if *kind == FileKind::Folder {
+        return is_dir;
+    }
+    if is_dir {
+        return false; // Seçilen tür klasör değilse, klasörleri gizle
+    }
+
+    let lower = path.to_ascii_lowercase();
+    let ext = match lower.rfind('.') {
+        Some(i) if i > lower.rfind(|c| c == '\\' || c == '/').unwrap_or(0) => &lower[i + 1..],
+        _ => return false,
+    };
+
+    match kind {
+        FileKind::Audio => ["mp3", "wav", "flac", "aac", "ogg", "m4a", "wma"].contains(&ext),
+        FileKind::Compressed => {
+            ["zip", "rar", "7z", "tar", "gz", "iso", "apk", "cab", "bz2", "xz"].contains(&ext)
+        }
+        FileKind::Document => [
+            "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pdf", "txt", "rtf", "odt", "ods",
+            "odp", "csv", "md", "epub",
+        ]
+        .contains(&ext),
+        FileKind::Executable => {
+            ["exe", "bat", "cmd", "msi", "lnk", "ps1", "appref-ms", "jar"].contains(&ext)
+        }
+        FileKind::Image => [
+            "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico", "tiff", "heic",
+        ]
+        .contains(&ext),
+        FileKind::Video => [
+            "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg",
+        ]
+        .contains(&ext),
+        _ => false,
+    }
 }

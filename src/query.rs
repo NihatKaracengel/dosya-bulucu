@@ -105,23 +105,23 @@ impl Term {
         }
     }
 
-    pub fn matches(&self, e: &Entry) -> bool {
+    pub fn matches_raw(&self, path: &str, name: &str, is_dir: bool, size: Option<u64>, mtime_ft: Option<i64>) -> bool {
         match self {
             Term::True => true,
             Term::Substring(s) => {
                 if s.is_empty() { return true; }
                 let n = s.to_ascii_lowercase();
-                e.path.to_ascii_lowercase().contains(&n)
+                name.to_ascii_lowercase().contains(&n)
             }
-            Term::Not(t) => !t.matches(e),
-            Term::And(ts) => ts.iter().all(|t| t.matches(e)),
-            Term::Or(ts)  => ts.iter().any(|t| t.matches(e)),
+            Term::Not(t) => !t.matches_raw(path, name, is_dir, size, mtime_ft),
+            Term::And(ts) => ts.iter().all(|t| t.matches_raw(path, name, is_dir, size, mtime_ft)),
+            Term::Or(ts)  => ts.iter().any(|t| t.matches_raw(path, name, is_dir, size, mtime_ft)),
             Term::Ext(exts) => {
-                let n = e.name.to_ascii_lowercase();
+                let n = name.to_ascii_lowercase();
                 exts.iter().any(|x| n.ends_with(&format!(".{x}")))
             }
             Term::Size { op, bytes } => {
-                let Some(sz) = e.size else { return false; };
+                let Some(sz) = size else { return false; };
                 match op {
                     Cmp::Lt => sz < *bytes, Cmp::Le => sz <= *bytes,
                     Cmp::Gt => sz > *bytes, Cmp::Ge => sz >= *bytes,
@@ -129,13 +129,17 @@ impl Term {
                 }
             }
             Term::ModifiedAfter(t) => {
-                let Some(ft) = e.mtime_ft else { return false; };
+                let Some(ft) = mtime_ft else { return false; };
                 let unix = ft / 10_000_000 - 11_644_473_600;
                 unix > *t
             }
             Term::InFolder(p) => {
-                e.path.to_ascii_lowercase().starts_with(&p.to_ascii_lowercase())
+                path.to_ascii_lowercase().starts_with(&p.to_ascii_lowercase())
             }
         }
+    }
+
+    pub fn matches(&self, e: &Entry) -> bool {
+        self.matches_raw(&e.path, &e.name, e.is_dir, e.size, e.mtime_ft)
     }
 }
