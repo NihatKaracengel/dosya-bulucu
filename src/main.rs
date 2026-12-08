@@ -1,4 +1,5 @@
 //! Dosya Bulucu: Everything benzeri, tek başına çalışan masaüstü uygulaması.
+#![windows_subsystem = "windows"]
 
 use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -461,60 +462,50 @@ impl eframe::App for GozApp {
                             job.append(&prefix, 0.0, default_fmt.clone());
 
                             let name = &e.name;
-                            let lower_name = name.to_lowercase();
-                            let lower_query = self.last_query.to_lowercase();
+                            let query = &self.last_query;
+                            let mut applied_highlight = false;
 
-                            if !lower_query.is_empty() && !lower_query.contains(':') && lower_name.contains(&lower_query) {
-                                let mut start = 0;
-                                while let Some(pos) = lower_name[start..].find(&lower_query) {
-                                    let match_start = start + pos;
-                                    let match_end = match_start + lower_query.len();
-                                    if match_start > start {
-                                        job.append(&name[start..match_start], 0.0, default_fmt.clone());
-                                    }
+                            // Türkçe karakterlerde çökmemesi için güvenli vurgulama mantığı
+                            if !query.is_empty() && !query.contains(':') {
+                                let lower_name = name.to_lowercase();
+                                let lower_query = query.to_lowercase();
+                                
+                                if lower_name.contains(&lower_query) {
                                     let mut fmt_bold = default_fmt.clone();
                                     fmt_bold.color = egui::Color32::LIGHT_BLUE; 
                                     fmt_bold.italics = true; 
-                                    job.append(&name[match_start..match_end], 0.0, fmt_bold);
-                                    start = match_end;
+
+                                    let mut current_idx = 0;
+                                    let mut start = 0;
+                                    while let Some(pos) = lower_name[start..].find(&lower_query) {
+                                        let match_start = start + pos;
+                                        let match_end = match_start + lower_query.len();
+                                        
+                                        // Sınır kontrolü ve harf ortasından kesilme koruması
+                                        if match_start >= name.len() || match_end > name.len() {
+                                            break; 
+                                        }
+                                        if name.is_char_boundary(match_start) && name.is_char_boundary(match_end) {
+                                            if match_start > current_idx {
+                                                job.append(&name[current_idx..match_start], 0.0, default_fmt.clone());
+                                            }
+                                            job.append(&name[match_start..match_end], 0.0, fmt_bold.clone());
+                                            current_idx = match_end;
+                                            applied_highlight = true;
+                                        }
+                                        start = match_end;
+                                    }
+                                    if applied_highlight && current_idx < name.len() {
+                                        job.append(&name[current_idx..], 0.0, default_fmt.clone());
+                                    }
                                 }
-                                if start < name.len() {
-                                    job.append(&name[start..], 0.0, default_fmt.clone());
-                                }
-                            } else {
+                            }
+
+                            if !applied_highlight {
                                 job.append(name, 0.0, default_fmt.clone());
                             }
 
                             let resp = ui.add(egui::Label::new(job).sense(egui::Sense::click())).on_hover_text(&e.path);
-                            let entry_path = e.path.clone();
-
-                            resp.context_menu(|ui| {
-                                if ui.button("Aç").clicked() { let _ = open_path(&entry_path); ui.close_menu(); }
-                                if ui.button("Klasörde Aç").clicked() { let _ = show_in_explorer(&entry_path); ui.close_menu(); }
-                                if ui.button("Yolu kopyala").clicked() { ui.output_mut(|o| o.copied_text = entry_path.clone()); ui.close_menu(); }
-                                ui.separator();
-                                if ui.button("🗑️ Sil").clicked() {
-                                    if !self.selected.contains(&i) { self.selected.clear(); self.selected.insert(i); }
-                                    self.delete_confirm = true;
-                                    ui.close_menu();
-                                }
-                            });
-
-                            if resp.clicked() {
-                                if ui.input(|i| i.modifiers.ctrl) {
-                                    if self.selected.contains(&i) { self.selected.remove(&i); } else { self.selected.insert(i); }
-                                } else if ui.input(|i| i.modifiers.shift) {
-                                    if let Some(last) = self.last_clicked {
-                                        let (start, end) = if last < i { (last, i) } else { (i, last) };
-                                        for idx in start..=end { self.selected.insert(idx); }
-                                    }
-                                } else {
-                                    self.selected.clear(); self.selected.insert(i);
-                                }
-                                self.last_clicked = Some(i);
-                            }
-                            if resp.double_clicked() { pending_open = Some(i); }
-                        });
 
                         row.col(|ui| {
                             let mut rt = egui::RichText::new(&parent);
