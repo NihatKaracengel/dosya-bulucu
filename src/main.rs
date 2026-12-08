@@ -54,7 +54,7 @@ enum Msg {
     Error(String),
 }
 
-struct GozApp {
+struct DosyaBulucuApp {
     query: String,
     results: Vec<Entry>,
     total: u64,
@@ -78,7 +78,7 @@ struct GozApp {
     status_loaded: bool,
 }
 
-impl GozApp {
+impl DosyaBulucuApp {
     fn new(index_data: Arc<RwLock<Option<Index>>>) -> Self {
         let (tx, rx) = channel();
         Self {
@@ -241,12 +241,10 @@ yapmanızı sağlayan açık kaynaklı bir masaüstü uygulamasıdır.
 • Çoklu seçim ve akıllı sıralama
 • Akıllı tür filtreleme (Sadece Ses, Resim, Belge vb.)
 
-Geliştiren: Nihat KARAÇENGEL
-
 Lisans: MIT
 ";
 
-impl eframe::App for GozApp {
+impl eframe::App for DosyaBulucuApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain();
 
@@ -615,6 +613,6 @@ fn main() -> eframe::Result<()> {
     
     eframe::run_native("Dosya Bulucu", options, Box::new(move |cc| {
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        Ok(Box::new(GozApp::new(index_data)))
+        Ok(Box::new(DosyaBulucuApp::new(index_data)))
     }))
 }
