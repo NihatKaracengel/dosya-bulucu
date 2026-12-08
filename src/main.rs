@@ -241,6 +241,8 @@ yapmanızı sağlayan açık kaynaklı bir masaüstü uygulamasıdır.
 • Çoklu seçim ve akıllı sıralama
 • Akıllı tür filtreleme (Sadece Ses, Resim, Belge vb.)
 
+Geliştiren: Nihat KARAÇENGEL
+
 Lisans: MIT
 ";
 
