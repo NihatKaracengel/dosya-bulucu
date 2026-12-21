@@ -4,7 +4,7 @@ use std::sync::RwLock;
 
 use crate::mft::RawEntry;
 use crate::proto::{Entry, FileKind, QueryRequest};
-use crate::query::{parse, Term};
+use crate::query::{contains_ascii_ic, ext_of, parse, Term};
 use crate::trigram::TrigramIndex;
 
 // Popüler uzantılar listesi (Tür seçilmediğinde kullanılır)
@@ -22,7 +22,7 @@ const POPULAR_EXTS: &[&str] = &[
     // Arşivler ve Diğer
     "zip", "rar", "7z", "tar", "gz", "iso", "apk", "epub", "mobi",
     // Kod
-    "py", "js", "html", "css", "json", "xml", "c", "cpp", "h", "hpp", "java", "cs", "go", "sh", "sql", "db", "sqlite"
+    "py", "js", "html", "css", "json", "xml", "c", "cpp", "h", "hpp", "java", "cs", "go", "sh", "sql", "db", "sqlite",
 ];
 
 pub struct IndexEntry {
@@ -32,14 +32,12 @@ pub struct IndexEntry {
     pub volume_idx: u8,
     pub name_off: u32,
     pub name_len: u32,
-    pub path_off: u32,
-    pub path_len: u32,
 }
 
 pub struct Index {
     pub entries: Vec<IndexEntry>,
     pub names: String,
-    pub paths: String,
+    pub paths: Vec<Box<str>>,
     pub volumes: Vec<String>,
     pub trigram: TrigramIndex,
     pub by_name: Vec<u32>,
@@ -51,14 +49,13 @@ pub struct Index {
 impl Index {
     pub fn build(volumes: Vec<String>, raw: Vec<(u8, RawEntry)>) -> Self {
         let mut names = String::with_capacity(raw.len() * 24);
-        let mut paths = String::with_capacity(raw.len() * 96);
         let mut entries: Vec<IndexEntry> = Vec::with_capacity(raw.len());
         let mut by_frn: FxHashMap<u64, u32> = FxHashMap::default();
 
-        // 1) Adları kur ve AYNI DOSYALARI TEKİLLEŞTİR (by_frn kontrolü)
+        // 1) Adları kur ve aynı dosyaları tekilleştir
         for (vol_idx, r) in &raw {
             if by_frn.contains_key(&r.frn) {
-                continue; // Aynı dosya (hard link veya USN tekrarı) ise atla
+                continue;
             }
             let id = entries.len() as u32;
             by_frn.insert(r.frn, id);
@@ -72,75 +69,72 @@ impl Index {
                 volume_idx: *vol_idx,
                 name_off,
                 name_len: r.name.len() as u32,
-                path_off: 0,
-                path_len: 0,
             });
         }
 
-        // 2) Yolları hesapla (Her düğüm için köke kadar yürüyerek)
-        let mut path_buf = String::with_capacity(256);
-        let mut parts: Vec<(u32, u32)> = Vec::with_capacity(32);
+        use rayon::prelude::*;
 
-        for id in 0..entries.len() {
-            parts.clear();
-            let mut cur = id;
-            let mut visited = 0;
+        // 2) Yolları paralel hesapla
+        let paths: Vec<Box<str>> = (0..entries.len())
+            .into_par_iter()
+            .map_init(
+                || {
+                    (
+                        String::with_capacity(256),
+                        Vec::<(u32, u32)>::with_capacity(32),
+                    )
+                },
+                |state, id| {
+                    let (buf, parts) = state;
+                    buf.clear();
+                    parts.clear();
+                    let mut cur = id;
+                    let mut visited = 0usize;
+                    loop {
+                        let e = &entries[cur];
+                        parts.push((e.name_off, e.name_len));
+                        if e.parent_frn == e.frn {
+                            break;
+                        }
+                        let Some(&pid) = by_frn.get(&e.parent_frn) else {
+                            break;
+                        };
+                        if pid as usize == cur || visited > 256 {
+                            break;
+                        }
+                        cur = pid as usize;
+                        visited += 1;
+                    }
 
-            loop {
-                let e = &entries[cur];
-                parts.push((e.name_off, e.name_len));
+                    let vol = &volumes[entries[id].volume_idx as usize];
+                    buf.push_str(vol);
+                    if !buf.ends_with('\\') {
+                        buf.push('\\');
+                    }
+                    let len = parts.len();
+                    for (i, &(off, plen)) in parts.iter().rev().enumerate() {
+                        buf.push_str(&names[off as usize..(off + plen) as usize]);
+                        if i + 1 < len {
+                            buf.push('\\');
+                        }
+                    }
+                    Box::<str>::from(buf.as_str())
+                },
+            )
+            .collect();
 
-                // Kök dizine ulaştık mı? (parent_frn == frn)
-                if e.parent_frn == e.frn {
-                    break;
-                }
+        // 3) Trigram indeksi açılışı yavaşlattığı için boş bırakılıyor.
+        // Arama, paralel tahsissiz doğrusal tarama ile anlık yapılır.
+        let trigram = TrigramIndex::empty(entries.len() as u32);
 
-                // Ebeveyni bul
-                let Some(&pid) = by_frn.get(&e.parent_frn) else {
-                    break;
-                };
-                if pid == cur as u32 || visited > 256 {
-                    break;
-                }
-                cur = pid as usize;
-                visited += 1;
-            }
-
-            path_buf.clear();
-            path_buf.push_str(&volumes[entries[id].volume_idx as usize]);
-            if !path_buf.ends_with('\\') {
-                path_buf.push('\\');
-            }
-
-            // Parçaları tersten (kökten aşağıya) birleştir
-            let len = parts.len();
-            for (i, &(off, plen)) in parts.iter().rev().enumerate() {
-                path_buf.push_str(&names[off as usize..(off + plen) as usize]);
-                if i < len - 1 {
-                    path_buf.push('\\');
-                }
-            }
-
-            let path_off = paths.len() as u32;
-            paths.push_str(&path_buf);
-            entries[id].path_off = path_off;
-            entries[id].path_len = path_buf.len() as u32;
-        }
-
-        // 3) Trigram indeksi
-        let trigram = TrigramIndex::build(
-            entries.iter().map(|e| {
-                paths[e.path_off as usize..(e.path_off + e.path_len) as usize].to_string()
-            }),
-        );
-
-        // 4) Ada göre sırala
+        // 4) Ada göre paralel sırala
         let mut by_name: Vec<u32> = (0..entries.len() as u32).collect();
-        by_name.sort_unstable_by(|&a, &b| {
+        by_name.par_sort_unstable_by(|&a, &b| {
             let ea = &entries[a as usize];
             let eb = &entries[b as usize];
-            names[ea.name_off as usize..(ea.name_off + ea.name_len) as usize]
-                .cmp(&names[eb.name_off as usize..(eb.name_off + eb.name_len) as usize])
+            let na = &names[ea.name_off as usize..(ea.name_off + ea.name_len) as usize];
+            let nb = &names[eb.name_off as usize..(eb.name_off + eb.name_len) as usize];
+            na.cmp(nb)
         });
 
         let by_name_pos: FxHashMap<u32, u32> = by_name
@@ -169,7 +163,7 @@ impl Index {
     fn entry(&self, id: u32) -> Entry {
         let e = &self.entries[id as usize];
         let name = self.names[e.name_off as usize..(e.name_off + e.name_len) as usize].to_string();
-        let path = self.paths[e.path_off as usize..(e.path_off + e.path_len) as usize].to_string();
+        let path = self.paths[id as usize].to_string();
         let is_dir = e.attribs & 0x10 != 0;
         Entry {
             name,
@@ -185,51 +179,56 @@ impl Index {
         let mut needles: Vec<&str> = Vec::new();
         term.needles(&mut needles);
 
-        let candidate_ids: Vec<u32> = if let Some(bm) = self.trigram.lookup(&needles) {
-            bm.iter().collect()
-        } else {
-            (0..self.entries.len() as u32).collect()
-        };
-
         let exclude_system = req.exclude_system;
         let popular_only = req.popular_only;
         let kind = req.kind;
         let need_meta = has_meta_terms(&term);
 
         use rayon::prelude::*;
-        let matched: Vec<u32> = candidate_ids
-            .into_par_iter()
-            .filter(|&id| {
-                let e = &self.entries[id as usize];
-                let is_dir = e.attribs & 0x10 != 0;
-                let path = &self.paths[e.path_off as usize..(e.path_off + e.path_len) as usize];
-                let name = &self.names[e.name_off as usize..(e.name_off + e.name_len) as usize];
 
-                if exclude_system {
-                    if e.attribs & (0x2 | 0x4) != 0 {
-                        return false;
-                    }
-                    if is_system_path(path) {
-                        return false;
-                    }
-                }
+        let check = |id: u32| -> bool {
+            let e = &self.entries[id as usize];
+            let is_dir = e.attribs & 0x10 != 0;
+            let path = &self.paths[id as usize];
+            let name = &self.names[e.name_off as usize..(e.name_off + e.name_len) as usize];
 
-                // EĞER tür seçili değilse (All) popüler uzantı filtresi çalışsın.
-                // Tür seçiliyse (örn: Resim) popüler uzantı filtresini es geç.
-                if popular_only && !is_dir && kind == FileKind::All {
-                    if !is_popular_ext(path) {
-                        return false;
-                    }
-                }
-
-                // Dosya türü filtresi
-                if !matches_kind(path, is_dir, &kind) {
+            if exclude_system {
+                if e.attribs & (0x2 | 0x4) != 0 {
                     return false;
                 }
+                if is_system_path(path) {
+                    return false;
+                }
+            }
 
+            if popular_only && !is_dir && kind == FileKind::All && !is_popular_ext(path) {
+                return false;
+            }
+
+            if !matches_kind(path, is_dir, &kind) {
+                return false;
+            }
+
+            if need_meta {
+                let (sz, mt) = match crate::meta::read(path) {
+                    Some((s, t)) => (Some(s), Some(t)),
+                    None => (None, None),
+                };
+                term.matches_raw(path, name, is_dir, sz, mt)
+            } else {
                 term.matches_raw(path, name, is_dir, None, None)
-            })
-            .collect();
+            }
+        };
+
+        let matched: Vec<u32> = if let Some(bm) = self.trigram.lookup(&needles) {
+            bm.iter().par_bridge().filter(|&id| check(id)).collect()
+        } else {
+            (0..self.entries.len() as u32)
+                .into_par_iter()
+                .filter(|&id| check(id))
+                .collect()
+        };
+
         (matched, need_meta)
     }
 
@@ -286,41 +285,46 @@ pub fn paginate(ids: &[u32], offset: u64, limit: Option<u64>) -> (&[u32], u64, b
     (&ids[start..end], total, more)
 }
 
+#[inline]
+fn ends_with_ascii_ic(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.len() > h.len() {
+        return false;
+    }
+    h[h.len() - n.len()..]
+        .iter()
+        .zip(n)
+        .all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
 fn is_system_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    lower.contains("\\windows\\")
-        || lower.contains("\\program files")
-        || lower.contains("\\programdata\\")
-        || lower.contains("\\appdata\\")
-        || lower.contains("\\$recycle.bin")
-        || lower.contains("\\system volume information")
-        || lower.contains("\\winsxs\\")
-        || lower.contains("\\.git\\")
-        || lower.contains("\\node_modules\\")
-        || lower.contains("\\.venv\\")
-        || lower.contains("\\target\\")
-        || lower.contains("\\__pycache__\\")
-        || lower.contains("\\.idea\\")
-        || lower.ends_with("\\.git")
-        || lower.ends_with("\\node_modules")
-        || lower.ends_with("\\.venv")
-        || lower.ends_with("\\target")
-        || lower.ends_with("\\__pycache__")
-        || lower.ends_with("\\.idea")
+    contains_ascii_ic(path, "\\windows\\")
+        || contains_ascii_ic(path, "\\program files")
+        || contains_ascii_ic(path, "\\programdata\\")
+        || contains_ascii_ic(path, "\\appdata\\")
+        || contains_ascii_ic(path, "\\$recycle.bin")
+        || contains_ascii_ic(path, "\\system volume information")
+        || contains_ascii_ic(path, "\\winsxs\\")
+        || contains_ascii_ic(path, "\\.git\\")
+        || contains_ascii_ic(path, "\\node_modules\\")
+        || contains_ascii_ic(path, "\\.venv\\")
+        || contains_ascii_ic(path, "\\target\\")
+        || contains_ascii_ic(path, "\\__pycache__\\")
+        || contains_ascii_ic(path, "\\.idea\\")
+        || ends_with_ascii_ic(path, "\\.git")
+        || ends_with_ascii_ic(path, "\\node_modules")
+        || ends_with_ascii_ic(path, "\\.venv")
+        || ends_with_ascii_ic(path, "\\target")
+        || ends_with_ascii_ic(path, "\\__pycache__")
+        || ends_with_ascii_ic(path, "\\.idea")
 }
 
 fn is_popular_ext(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    let dot = match lower.rfind('.') {
-        Some(i) => i,
-        None => return false,
-    };
-    let slash = lower.rfind(|c| c == '\\' || c == '/').unwrap_or(0);
-    if dot < slash {
+    let Some(ext) = ext_of(path) else {
         return false;
-    }
-    let ext = &lower[dot + 1..];
-    POPULAR_EXTS.contains(&ext)
+    };
+    POPULAR_EXTS.iter().any(|&e| ext.eq_ignore_ascii_case(e))
 }
 
 fn matches_kind(path: &str, is_dir: bool, kind: &FileKind) -> bool {
@@ -331,36 +335,37 @@ fn matches_kind(path: &str, is_dir: bool, kind: &FileKind) -> bool {
         return is_dir;
     }
     if is_dir {
-        return false; // Seçilen tür klasör değilse, klasörleri gizle
+        return false;
     }
-
-    let lower = path.to_ascii_lowercase();
-    let ext = match lower.rfind('.') {
-        Some(i) if i > lower.rfind(|c| c == '\\' || c == '/').unwrap_or(0) => &lower[i + 1..],
-        _ => return false,
+    let Some(ext) = ext_of(path) else {
+        return false;
     };
-
     match kind {
-        FileKind::Audio => ["mp3", "wav", "flac", "aac", "ogg", "m4a", "wma"].contains(&ext),
-        FileKind::Compressed => {
-            ["zip", "rar", "7z", "tar", "gz", "iso", "apk", "cab", "bz2", "xz"].contains(&ext)
-        }
+        FileKind::Audio => ["mp3", "wav", "flac", "aac", "ogg", "m4a", "wma"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e)),
+        FileKind::Compressed => ["zip", "rar", "7z", "tar", "gz", "iso", "apk", "cab", "bz2", "xz"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e)),
         FileKind::Document => [
             "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pdf", "txt", "rtf", "odt", "ods",
             "odp", "csv", "md", "epub",
         ]
-        .contains(&ext),
-        FileKind::Executable => {
-            ["exe", "bat", "cmd", "msi", "lnk", "ps1", "appref-ms", "jar"].contains(&ext)
-        }
+        .iter()
+        .any(|e| ext.eq_ignore_ascii_case(e)),
+        FileKind::Executable => ["exe", "bat", "cmd", "msi", "lnk", "ps1", "appref-ms", "jar"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e)),
         FileKind::Image => [
             "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico", "tiff", "heic",
         ]
-        .contains(&ext),
+        .iter()
+        .any(|e| ext.eq_ignore_ascii_case(e)),
         FileKind::Video => [
             "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg",
         ]
-        .contains(&ext),
+        .iter()
+        .any(|e| ext.eq_ignore_ascii_case(e)),
         _ => false,
     }
 }

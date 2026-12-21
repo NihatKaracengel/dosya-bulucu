@@ -9,11 +9,17 @@ pub struct TrigramIndex {
 }
 
 impl TrigramIndex {
+    pub fn empty(total: u32) -> Self {
+        Self {
+            map: FxHashMap::default(),
+            total,
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.map.len()
     }
 
-    /// Bir ad/yol için ASCII-küçük harfli trigramlar.
     #[inline]
     pub fn trigrams(s: &str) -> impl Iterator<Item = u32> + '_ {
         s.as_bytes().windows(3).map(|w| {
@@ -23,6 +29,7 @@ impl TrigramIndex {
         })
     }
 
+    #[allow(dead_code)]
     pub fn build<I: IntoIterator<Item = String>>(paths: I) -> Self {
         let mut pairs: Vec<u64> = Vec::with_capacity(1 << 20);
         let mut n: u32 = 0;
@@ -52,10 +59,6 @@ impl TrigramIndex {
         Self { map, total: n }
     }
 
-    /// `needle`'ların hepsini içeren dosya ID'leri.
-    /// - İndeks boşsa `None` (lineer tarama)
-    /// - Herhangi bir `needle` 3 bayttan kısaysa `None`
-    /// - Aday kümesi dosyaların %30'undan fazlaysa `None`
     pub fn lookup(&self, needles: &[&str]) -> Option<RoaringBitmap> {
         if self.map.is_empty() {
             return None;
