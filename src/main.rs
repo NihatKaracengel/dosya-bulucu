@@ -1,4 +1,9 @@
+<<<<<<< HEAD
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+=======
+#![windows_subsystem = "windows"]
+
+>>>>>>> 6734ae1a15d98a219a96a830892bd484e19e5795
 //! Dosya Bulucu: Everything benzeri, tek başına çalışan masaüstü uygulaması.
 
 use std::collections::HashSet;
@@ -69,7 +74,11 @@ enum Msg {
     Error(String),
 }
 
+<<<<<<< HEAD
 struct DosyaBulApp {
+=======
+struct DosyaBulucuApp {
+>>>>>>> 6734ae1a15d98a219a96a830892bd484e19e5795
     query: String,
     results: Vec<Entry>,
     total: u64,
@@ -93,7 +102,11 @@ struct DosyaBulApp {
     status_loaded: bool,
 }
 
+<<<<<<< HEAD
 impl DosyaBulApp {
+=======
+impl DosyaBulucuApp {
+>>>>>>> 6734ae1a15d98a219a96a830892bd484e19e5795
     fn new(index_data: Arc<RwLock<Option<Index>>>) -> Self {
         let (tx, rx) = channel();
         Self {
@@ -144,7 +157,11 @@ impl DosyaBulApp {
                 };
                 let (mut ids, want_meta) = idx.query(&req);
                 let total = ids.len() as u64;
+<<<<<<< HEAD
 
+=======
+                
+>>>>>>> 6734ae1a15d98a219a96a830892bd484e19e5795
                 if let Some(l) = req.limit {
                     ids.truncate(l as usize);
                 }
@@ -317,14 +334,19 @@ yapmanızı sağlayan açık kaynaklı bir masaüstü uygulamasıdır.
 • Çoklu seçim ve akıllı sıralama
 • Akıllı tür filtreleme (Sadece Ses, Resim, Belge vb.)
 
+Geliştiren: Nihat KARAÇENGEL
+
 Lisans: MIT
 ";
 
+<<<<<<< HEAD
 impl eframe::App for DosyaBulApp {
+=======
+impl eframe::App for DosyaBulucuApp {
+>>>>>>> 6734ae1a15d98a219a96a830892bd484e19e5795
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain();
 
-        // Arka planda indeks yüklenmesini bekle
         if !self.status_loaded {
             let mut counts = None;
             if let Ok(guard) = self.index_data.read() {
@@ -332,7 +354,11 @@ impl eframe::App for DosyaBulApp {
                     counts = Some((idx.entries.len() as u64, idx.trigram_count() as u64));
                 }
             }
+<<<<<<< HEAD
 
+=======
+            
+>>>>>>> 6734ae1a15d98a219a96a830892bd484e19e5795
             if let Some((e, t)) = counts {
                 self.status = Some((e, t));
                 self.status_loaded = true;
@@ -343,7 +369,6 @@ impl eframe::App for DosyaBulApp {
             }
         }
 
-        // Üst panel
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("Ayarlar", |ui| {
@@ -386,7 +411,6 @@ impl eframe::App for DosyaBulApp {
             });
         });
 
-        // Alt Panel
         egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if let Some(e) = &self.error {
@@ -414,6 +438,7 @@ impl eframe::App for DosyaBulApp {
             });
         });
 
+<<<<<<< HEAD
         // Sağ Panel - Önizleme
         egui::SidePanel::right("preview_panel")
             .resizable(true)
@@ -435,6 +460,42 @@ impl eframe::App for DosyaBulApp {
                             }
                             if ui.button("📂 Klasörü Aç").clicked() {
                                 let _ = show_in_explorer(&path);
+=======
+        egui::SidePanel::right("preview_panel").resizable(true).default_width(320.0).min_width(200.0).show(ctx, |ui| {
+            ui.heading("Önizleme");
+            ui.separator();
+            if self.selected.is_empty() {
+                ui.label("Önizlemek için sonuçlardan birine tıklayın.");
+            } else {
+                let idx = *self.selected.iter().next().unwrap();
+                if let Some(entry) = self.results.get(idx) {
+                    let path = entry.path.clone();
+                    let is_dir = entry.is_dir;
+                    ui.horizontal(|ui| {
+                        if ui.button("🚀 Aç").clicked() { let _ = open_path(&path); }
+                        if ui.button("📂 Klasörü Aç").clicked() { let _ = show_in_explorer(&path); }
+                    });
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(&path).monospace().weak());
+                    ui.separator();
+                    if is_dir {
+                        ui.label(egui::RichText::new("Klasör İçeriği:").strong());
+                        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+                            if let Ok(read_dir) = std::fs::read_dir(&path) {
+                                let mut count = 0;
+                                for e in read_dir.flatten() {
+                                    if let Ok(file_type) = e.file_type() {
+                                        let icon = if file_type.is_dir() { "📁" } else { "📄" };
+                                        let name = e.file_name().to_string_lossy().into_owned();
+                                        let lbl = ui.add(egui::Label::new(format!("{} {}", icon, name)).sense(egui::Sense::click()));
+                                        if lbl.clicked() { let _ = open_path(e.path().to_str().unwrap_or("")); }
+                                        count += 1;
+                                    }
+                                }
+                                if count == 0 { ui.label("Klasör boş."); }
+                            } else {
+                                ui.label(egui::RichText::new("İçerik okunamadı.").color(egui::Color32::RED));
+>>>>>>> 6734ae1a15d98a219a96a830892bd484e19e5795
                             }
                         });
                         ui.add_space(4.0);
@@ -509,7 +570,6 @@ impl eframe::App for DosyaBulApp {
                 }
             });
 
-        // Orta panel - Sonuçlar
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let response = ui.add_sized(
@@ -697,6 +757,7 @@ impl eframe::App for DosyaBulApp {
                             job.append(&prefix, 0.0, default_fmt.clone());
 
                             let name = &e.name;
+<<<<<<< HEAD
                             let lower_query = self.last_query.to_lowercase();
 
                             let mut lower_name = String::with_capacity(name.len());
@@ -754,6 +815,46 @@ impl eframe::App for DosyaBulApp {
                                     job.append(&name[orig_cursor..], 0.0, default_fmt.clone());
                                 }
                             } else {
+=======
+                            let query = &self.last_query;
+                            let mut applied_highlight = false;
+
+                            if !query.is_empty() && !query.contains(':') {
+                                let lower_name = name.to_lowercase();
+                                let lower_query = query.to_lowercase();
+                                
+                                if lower_name.contains(&lower_query) {
+                                    let mut fmt_bold = default_fmt.clone();
+                                    fmt_bold.color = egui::Color32::LIGHT_BLUE; 
+                                    fmt_bold.italics = true; 
+
+                                    let mut current_idx = 0;
+                                    let mut start = 0;
+                                    while let Some(pos) = lower_name[start..].find(&lower_query) {
+                                        let match_start = start + pos;
+                                        let match_end = match_start + lower_query.len();
+                                        
+                                        if match_start >= name.len() || match_end > name.len() {
+                                            break; 
+                                        }
+                                        if name.is_char_boundary(match_start) && name.is_char_boundary(match_end) {
+                                            if match_start > current_idx {
+                                                job.append(&name[current_idx..match_start], 0.0, default_fmt.clone());
+                                            }
+                                            job.append(&name[match_start..match_end], 0.0, fmt_bold.clone());
+                                            current_idx = match_end;
+                                            applied_highlight = true;
+                                        }
+                                        start = match_end;
+                                    }
+                                    if applied_highlight && current_idx < name.len() {
+                                        job.append(&name[current_idx..], 0.0, default_fmt.clone());
+                                    }
+                                }
+                            }
+
+                            if !applied_highlight {
+>>>>>>> 6734ae1a15d98a219a96a830892bd484e19e5795
                                 job.append(name, 0.0, default_fmt.clone());
                             }
 
@@ -840,7 +941,6 @@ impl eframe::App for DosyaBulApp {
             }
         });
 
-        // Toplu Silme Onay Penceresi
         if self.delete_confirm {
             let mut close = false;
             egui::Window::new("Silme Onayı")
@@ -913,10 +1013,6 @@ impl eframe::App for DosyaBulApp {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────
-// Giriş Noktası
-// ─────────────────────────────────────────────────────────────────────────
-
 fn main() -> eframe::Result<()> {
     #[cfg(windows)]
     ensure_elevated();
@@ -924,7 +1020,6 @@ fn main() -> eframe::Result<()> {
     let index_data = Arc::new(RwLock::new(None));
     let idx_clone = index_data.clone();
 
-    // Arka planda indeksi oluştur
     std::thread::spawn(move || {
         let volumes = dosya_bulucu::mft::fixed_drive_roots();
         let mut raw = Vec::new();
@@ -944,6 +1039,7 @@ fn main() -> eframe::Result<()> {
             .with_title("Dosya Bulucu"),
         ..Default::default()
     };
+<<<<<<< HEAD
 
     eframe::run_native(
         "Dosya Bulucu",
@@ -954,3 +1050,11 @@ fn main() -> eframe::Result<()> {
         }),
     )
 }
+=======
+    
+    eframe::run_native("Dosya Bulucu", options, Box::new(move |cc| {
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+        Ok(Box::new(DosyaBulucuApp::new(index_data)))
+    }))
+}
+>>>>>>> 6734ae1a15d98a219a96a830892bd484e19e5795

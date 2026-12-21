@@ -1,0 +1,25 @@
+name: Windows EXE Derle
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Rust Kur
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Kodu Derle
+      run: cargo build --release
+
+    - name: EXE Dosyasini Yukle
+      uses: actions/upload-artifact@v4
+      with:
+        name: dosya-bulucu-exe
+        path: target/release/dosya-bulucu.exe

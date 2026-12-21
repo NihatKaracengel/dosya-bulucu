@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "dosya-bulucu"
 path = "src/main.rs"
+windows_subsystem = "windows"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
