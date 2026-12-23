@@ -1,4 +1,5 @@
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::AtomicBool;
 use std::sync::RwLock;
 
@@ -7,24 +8,17 @@ use crate::proto::{Entry, FileKind, QueryRequest};
 use crate::query::{contains_ascii_ic, ext_of, parse, Term};
 use crate::trigram::TrigramIndex;
 
-// Popüler uzantılar listesi (Tür seçilmediğinde kullanılır)
 const POPULAR_EXTS: &[&str] = &[
-    // Belgeler
     "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pdf", "txt", "rtf", "odt", "ods", "odp", "csv", "md",
-    // Resimler
     "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico", "tiff", "heic",
-    // Videolar
     "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v",
-    // Sesler
     "mp3", "wav", "flac", "aac", "ogg", "m4a", "wma",
-    // Çalıştırılabilirler
     "exe", "bat", "cmd", "msi", "lnk", "ps1",
-    // Arşivler ve Diğer
     "zip", "rar", "7z", "tar", "gz", "iso", "apk", "epub", "mobi",
-    // Kod
     "py", "js", "html", "css", "json", "xml", "c", "cpp", "h", "hpp", "java", "cs", "go", "sh", "sql", "db", "sqlite",
 ];
 
+#[derive(Serialize, Deserialize)]
 pub struct IndexEntry {
     pub frn: u64,
     pub parent_frn: u64,
@@ -34,10 +28,23 @@ pub struct IndexEntry {
     pub name_len: u32,
 }
 
+#[derive(Serialize, Deserialize)]
+struct IndexSnapshot {
+    format_version: u32,
+    entries: Vec<IndexEntry>,
+    names: String,
+    paths: Vec<String>,
+    volumes: Vec<String>,
+    by_name: Vec<u32>,
+    by_name_pos: Vec<(u32, u32)>,
+}
+
+const SNAPSHOT_VERSION: u32 = 1;
+
 pub struct Index {
     pub entries: Vec<IndexEntry>,
     pub names: String,
-    pub paths: Vec<Box<str>>,
+    pub paths: Vec<String>,
     pub volumes: Vec<String>,
     pub trigram: TrigramIndex,
     pub by_name: Vec<u32>,
@@ -52,7 +59,6 @@ impl Index {
         let mut entries: Vec<IndexEntry> = Vec::with_capacity(raw.len());
         let mut by_frn: FxHashMap<u64, u32> = FxHashMap::default();
 
-        // 1) Adları kur ve aynı dosyaları tekilleştir
         for (vol_idx, r) in &raw {
             if by_frn.contains_key(&r.frn) {
                 continue;
@@ -74,8 +80,7 @@ impl Index {
 
         use rayon::prelude::*;
 
-        // 2) Yolları paralel hesapla
-        let paths: Vec<Box<str>> = (0..entries.len())
+        let paths: Vec<String> = (0..entries.len())
             .into_par_iter()
             .map_init(
                 || {
@@ -118,16 +123,13 @@ impl Index {
                             buf.push('\\');
                         }
                     }
-                    Box::<str>::from(buf.as_str())
+                    buf.clone()
                 },
             )
             .collect();
 
-        // 3) Trigram indeksi açılışı yavaşlattığı için boş bırakılıyor.
-        // Arama, paralel tahsissiz doğrusal tarama ile anlık yapılır.
         let trigram = TrigramIndex::empty(entries.len() as u32);
 
-        // 4) Ada göre paralel sırala
         let mut by_name: Vec<u32> = (0..entries.len() as u32).collect();
         by_name.par_sort_unstable_by(|&a, &b| {
             let ea = &entries[a as usize];
@@ -156,6 +158,62 @@ impl Index {
         }
     }
 
+    pub fn save_to_file(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let snap = IndexSnapshot {
+            format_version: SNAPSHOT_VERSION,
+            entries: self
+                .entries
+                .iter()
+                .map(|e| IndexEntry {
+                    frn: e.frn,
+                    parent_frn: e.parent_frn,
+                    attribs: e.attribs,
+                    volume_idx: e.volume_idx,
+                    name_off: e.name_off,
+                    name_len: e.name_len,
+                })
+                .collect(),
+            names: self.names.clone(),
+            paths: self.paths.clone(),
+            volumes: self.volumes.clone(),
+            by_name: self.by_name.clone(),
+            by_name_pos: self.by_name_pos.iter().map(|(&k, &v)| (k, v)).collect(),
+        };
+
+        let data = bincode::serialize(&snap)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, &data)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    pub fn load_from_file(path: &std::path::Path) -> std::io::Result<Self> {
+        let data = std::fs::read(path)?;
+        let snap: IndexSnapshot = bincode::deserialize(&data)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        if snap.format_version != SNAPSHOT_VERSION {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "önbellek sürümü uyuşmuyor",
+            ));
+        }
+        let by_name_pos: FxHashMap<u32, u32> = snap.by_name_pos.into_iter().collect();
+        let total = snap.entries.len() as u32;
+        Ok(Index {
+            entries: snap.entries,
+            names: snap.names,
+            paths: snap.paths,
+            volumes: snap.volumes,
+            trigram: TrigramIndex::empty(total),
+            by_name: snap.by_name,
+            by_name_pos,
+            by_size: RwLock::new(None),
+            metadata_pending: AtomicBool::new(true),
+        })
+    }
+
     pub fn trigram_count(&self) -> usize {
         self.trigram.len()
     }
@@ -163,7 +221,7 @@ impl Index {
     fn entry(&self, id: u32) -> Entry {
         let e = &self.entries[id as usize];
         let name = self.names[e.name_off as usize..(e.name_off + e.name_len) as usize].to_string();
-        let path = self.paths[id as usize].to_string();
+        let path = self.paths[id as usize].clone();
         let is_dir = e.attribs & 0x10 != 0;
         Entry {
             name,
@@ -189,7 +247,7 @@ impl Index {
         let check = |id: u32| -> bool {
             let e = &self.entries[id as usize];
             let is_dir = e.attribs & 0x10 != 0;
-            let path = &self.paths[id as usize];
+            let path = self.paths[id as usize].as_str();
             let name = &self.names[e.name_off as usize..(e.name_off + e.name_len) as usize];
 
             if exclude_system {
