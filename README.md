@@ -4,8 +4,7 @@ Windows NTFS dosya sisteminde **anlık, hızlı ve akıllı** dosya arama yapan;
 
 ![Rust](https://img.shields.io/badge/Rust-2021-orange)
 ![Platform](https://img.shields.io/badge/Platform-Windows-blue)
-![Lisans](https://img.shields.io/badge/Lisans-MIT-green)
-
+![Lisans](https://img.shields.io/badge/Lisans-Apache%202.0-orange)
 ---
 
 ## Özellikler
@@ -53,3 +52,17 @@ Windows NTFS dosya sisteminde **anlık, hızlı ve akıllı** dosya arama yapan;
 git clone https://github.com/NihatKaracengel/dosya-bulucu.git
 cd dosya-bulucu
 cargo run --release
+
+## Lisans
+
+Bu proje **[Apache License 2.0](LICENSE)** ile lisanslanmıştır.
+
+- Kullanabilir, değiştirebilir, ticari olarak dahi dağıtabilirsiniz.
+- Dağıttığınız her kopyada [LICENSE](LICENSE) dosyasını ve [NOTICE](NOTICE) dosyasını eklemek **zorundasınız**.
+- Değiştirdiğiniz dosyalarda "bu dosya değiştirilmiştir" notu bulundurmalısınız (Apache 2.0 md. 4(b)).
+- Atıf: **Nihat Karacengel** — https://github.com/NihatKaracengel/dosya-bulucu
+- Ayrıca patent lisansı da verilir (Apache 2.0 md. 3); kullanıcılar patent davası açarsa lisans sona erer.
+
+Detaylar: [LICENSE](LICENSE) · [NOTICE](NOTICE)
+
+© 2026 Nihat Karacengel
