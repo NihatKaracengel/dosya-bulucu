@@ -18,6 +18,21 @@ const POPULAR_EXTS: &[&str] = &[
     "py", "js", "html", "css", "json", "xml", "c", "cpp", "h", "hpp", "java", "cs", "go", "sh", "sql", "db", "sqlite",
 ];
 
+/// Aramada karşılaştırma için metni sadeleştirir: küçük harfe çevirir,
+/// I, ı, İ, i harflerini aynı sayar.
+pub fn katla(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\u{307}' => {} // ayrık nokta işareti
+            'I' | 'ı' | 'İ' => out.push('i'),
+            _ if ch.is_ascii() => out.push(ch.to_ascii_lowercase()),
+            _ => out.extend(ch.to_lowercase()),
+        }
+    }
+    out
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct IndexEntry {
     pub frn: u64,
@@ -233,7 +248,7 @@ impl Index {
     }
 
     pub fn query(&self, req: &QueryRequest) -> (Vec<u32>, bool) {
-        let term = parse(&req.query);
+        let term = parse(&katla(&req.query));
         let mut needles: Vec<&str> = Vec::new();
         term.needles(&mut needles);
 
@@ -267,15 +282,12 @@ impl Index {
                 return false;
             }
 
-            if need_meta {
-                let (sz, mt) = match crate::meta::read(path) {
-                    Some((s, t)) => (Some(s), Some(t)),
-                    None => (None, None),
-                };
-                term.matches_raw(path, name, is_dir, sz, mt)
-            } else {
-                term.matches_raw(path, name, is_dir, None, None)
-            }
+            // meta::read gerçek yolu kullanır, eşleştirme sadeleştirilmiş metni
+            let (sz, mt) = match need_meta.then(|| crate::meta::read(path)).flatten() {
+                Some((s, t)) => (Some(s), Some(t)),
+                None => (None, None),
+            };
+            term.matches_raw(&katla(path), &katla(name), is_dir, sz, mt)
         };
 
         let matched: Vec<u32> = if let Some(bm) = self.trigram.lookup(&needles) {
