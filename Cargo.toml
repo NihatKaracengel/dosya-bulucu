@@ -21,8 +21,10 @@ roaring = "0.10"
 rustc-hash = "2"
 memchr = "2"
 rayon = "1"
-eframe = "0.29"
+eframe = { version = "0.29", default-features = false, features = ["glow", "wgpu", "default_fonts"] }
 jiff = "0.2"
+# eframe ile aynı wgpu sürümü; DirectX 12 desteğini açıkça etkinleştirir
+wgpu = { version = "22", features = ["dx12"] }
 egui_extras = { version = "0.29", features = ["all_loaders", "image"] }
 image = { version = "0.25", features = ["jpeg", "png", "gif", "webp", "bmp"] }
 
