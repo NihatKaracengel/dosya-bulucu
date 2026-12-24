@@ -13,6 +13,35 @@ use egui_extras::{Column, TableBuilder};
 use dosya_bulucu::index::Index;
 use dosya_bulucu::proto::{Entry, FileKind, QueryRequest};
 
+fn log_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    let mut p = std::path::PathBuf::from(base);
+    p.push("dosya-bulucu");
+    std::fs::create_dir_all(&p).ok()?;
+    p.push("startup.log");
+    Some(p)
+}
+
+fn log(msg: &str) {
+    if let Some(p) = log_path() {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+            let _ = writeln!(f, "{}", msg);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn show_message(title: &str, text: &str) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let t: Vec<u16> = std::ffi::OsStr::new(title).encode_wide().chain(Some(0)).collect();
+    let m: Vec<u16> = std::ffi::OsStr::new(text).encode_wide().chain(Some(0)).collect();
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), m.as_ptr(), t.as_ptr(), MB_OK | MB_ICONERROR);
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // Önbellek dosyası yolu
 // ─────────────────────────────────────────────────────────────────────────
@@ -39,6 +68,8 @@ fn ensure_elevated() {
 
     unsafe {
         if IsUserAnAdmin() == 0 {
+            let args = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+            let args_w: Vec<u16> = OsStr::new(&args).encode_wide().chain(Some(0)).collect();
             let exe = match std::env::current_exe() {
                 Ok(p) => p,
                 Err(_) => return,
@@ -49,15 +80,23 @@ fn ensure_elevated() {
                 .chain(Some(0))
                 .collect();
 
-            ShellExecuteW(
+                        let ret = ShellExecuteW(
                 std::ptr::null_mut(),
                 verb_w.as_ptr(),
                 exe_w.as_ptr(),
-                std::ptr::null(),
+                args_w.as_ptr(),
                 std::ptr::null(),
                 SW_SHOWNORMAL,
             );
-            std::process::exit(0);
+            if (ret as usize) > 32 {
+                std::process::exit(0);
+            } else {
+                let msg = format!("runas basarisiz: ShellExecuteW donusu = {}", ret as usize);
+                log(&msg);
+                #[cfg(windows)]
+                show_message("Dosya Bulucu", "Yonetici olarak yeniden baslatilamadi. Program normal yetkilerle acilacak; MFT taramasi basarisiz olabilir.");
+                // exit etme, normal devam et
+            }
         }
     }
 }
@@ -342,6 +381,7 @@ Telif: © 2026 Nihat Karacengel — https://github.com/NihatKaracengel/dosya-bul
 
 impl eframe::App for DosyaBulApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        FRAMES.fetch_add(1, Ordering::SeqCst);
         self.drain();
 
         // İndeks güncellendi mi? (cache yüklendi ya da arka plan taraması bitti)
@@ -942,9 +982,50 @@ impl eframe::App for DosyaBulApp {
 // Giriş Noktası
 // ─────────────────────────────────────────────────────────────────────────
 
+// Grafik modu: 0 = DirectX 12, 1 = OpenGL (glow), 2 = wgpu + OpenGL
+const LAST_RENDER_MODE: u8 = 2;
+static FRAMES: AtomicU64 = AtomicU64::new(0);
+
+fn render_mode() -> u8 {
+    std::env::args()
+        .find_map(|a| a.strip_prefix("--render=").and_then(|v| v.parse().ok()))
+        .unwrap_or(0)
+        .min(LAST_RENDER_MODE)
+}
+
+/// Açılış başarısızsa programı sıradaki grafik moduyla yeniden başlatır.
+fn try_next_renderer() -> bool {
+    let mode = render_mode();
+    if FRAMES.load(Ordering::SeqCst) >= 2 || mode >= LAST_RENDER_MODE {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    log(&format!("mod {} acilamadi, mod {} deneniyor", mode, mode + 1));
+    std::process::Command::new(exe)
+        .arg(format!("--render={}", mode + 1))
+        .spawn()
+        .is_ok()
+}
+
 fn main() -> eframe::Result<()> {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("PANIC: {}", info);
+        log(&msg);
+        if try_next_renderer() {
+            return;
+        }
+        #[cfg(windows)]
+        show_message("Dosya Bulucu - Panik", &msg);
+    }));
+    log("=== main basladi ===");
     #[cfg(windows)]
-    ensure_elevated();
+    {
+        log("ensure_elevated cagriliyor");
+        ensure_elevated();
+        log("ensure_elevated tamam");
+    }
 
     let index_data = Arc::new(RwLock::new(None));
     let index_gen = Arc::new(AtomicU64::new(0));
@@ -998,22 +1079,50 @@ fn main() -> eframe::Result<()> {
         });
     }
 
-    let options = eframe::NativeOptions {
+
+
+    let mode = render_mode();
+    log(&format!("grafik modu: {}", mode));
+
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 700.0])
             .with_min_inner_size([800.0, 500.0])
-            .with_title("Dosya Bulucu — © 2027 Nihat Karacengel"),
+            .with_title("Dosya Bulucu"),
+        renderer: if mode == 1 {
+            eframe::Renderer::Glow
+        } else {
+            eframe::Renderer::Wgpu
+        },
         ..Default::default()
     };
+    options.wgpu_options.supported_backends = if mode == 2 {
+        eframe::wgpu::Backends::GL
+    } else {
+        eframe::wgpu::Backends::DX12
+    };
+    // Dosya arama aracı için dahili ekran kartı yeterli
+    options.wgpu_options.power_preference = eframe::wgpu::PowerPreference::LowPower;
 
-    let index_gen_for_app = index_gen.clone();
-
-    eframe::run_native(
+    let result = eframe::run_native(
         "Dosya Bulucu",
         options,
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            Ok(Box::new(DosyaBulApp::new(index_data, index_gen_for_app)))
+            Ok(Box::new(DosyaBulApp::new(index_data, index_gen)))
         }),
-    )
+    );
+
+    if let Err(e) = &result {
+        let msg = format!("run_native HATASI: {:?}", e);
+        log(&msg);
+        if try_next_renderer() {
+            return Ok(());
+        }
+        #[cfg(windows)]
+        show_message("Dosya Bulucu - Başlatma Hatası", &msg);
+    } else {
+        log("run_native normal kapandi");
+    }
+    result
 }
