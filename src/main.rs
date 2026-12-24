@@ -10,7 +10,7 @@ use std::sync::{Arc, RwLock};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 
-use dosya_bulucu::index::Index;
+use dosya_bulucu::index::{katla, Index};
 use dosya_bulucu::proto::{Entry, FileKind, QueryRequest};
 
 fn log_path() -> Option<std::path::PathBuf> {
@@ -253,7 +253,7 @@ impl DosyaBulApp {
         let asc = self.sort_asc;
         self.results.sort_by(|a, b| {
             let ord = match col {
-                SortColumn::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortColumn::Name => katla(&a.name).cmp(&katla(&b.name)),
                 SortColumn::Path => {
                     let pa = std::path::Path::new(&a.path)
                         .parent()
@@ -763,13 +763,13 @@ impl eframe::App for DosyaBulApp {
                             job.append(&prefix, 0.0, default_fmt.clone());
 
                             let name = &e.name;
-                            let lower_query = self.last_query.to_lowercase();
+                            let lower_query = katla(&self.last_query);
 
                             let mut lower_name = String::with_capacity(name.len());
                             let mut spans: Vec<(usize, usize)> = Vec::new();
                             for (orig_start, c) in name.char_indices() {
                                 spans.push((lower_name.len(), orig_start));
-                                for lc in c.to_lowercase() {
+                                for lc in katla(c.encode_utf8(&mut [0; 4])).chars() {
                                     lower_name.push(lc);
                                 }
                             }
